@@ -17,9 +17,25 @@ int main(void)
             buf, sizeof(buf), 21, "sat", "https://mint.example", 1);
         ASSERT(n > 0, "tag built without error");
         ASSERT(strcmp(buf,
-            "[\"price_per_step\",\"cashu\",21,\"sat\",\"https://mint.example\",1]") == 0,
+            "[\"price_per_step\",\"cashu\",\"21\",\"sat\",\"https://mint.example\",\"1\"]") == 0,
             "tag matches the documented layout byte for byte");
         ASSERT_EQ_INT((int)strlen(buf), n, "returned length matches written bytes");
+    }
+
+    printf("\n--- price tag: every field is a JSON string ---\n");
+    {
+        /* The Go gateway emits ["price_per_step","cashu","21",...] and the
+         * firmware this replaced used cJSON_CreateString for the price. A JSON
+         * number here still parses and still looks right, and breaks any client
+         * that compares tag fields as strings. */
+        tollgate_core_advertisement_price_tag(
+            buf, sizeof(buf), 21, "sat", "https://mint.example", 1);
+        ASSERT(strstr(buf, "\"cashu\",\"21\"") != NULL,
+               "price is a JSON string, not a number");
+        ASSERT(strstr(buf, "example\",\"1\"]") != NULL,
+               "min_steps is a JSON string, not a number");
+        ASSERT(strstr(buf, "cashu\",21,") == NULL,
+               "price is not emitted unquoted");
     }
 
     printf("\n--- price tag: the unit is field index 3 ---\n");

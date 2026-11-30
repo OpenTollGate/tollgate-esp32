@@ -68,6 +68,30 @@ static int emit_raw(char *out, size_t out_len, size_t *pos, const char *s)
     return 0;
 }
 
+static int emit_u64(char *out, size_t out_len, size_t *pos, uint64_t v);
+
+/* Every field of a price tag is a JSON string on the wire, including the numeric
+ * ones. The Go gateway emits ["price_per_step","cashu","21",...] and the firmware
+ * this replaced called cJSON_CreateString on the formatted price. Emitting 21 as
+ * a JSON number instead of "21" is a silent interop break: the document still
+ * parses, the value still looks right, and any client comparing fields as strings
+ * stops matching. */
+static int emit_u64_as_string(char *out, size_t out_len, size_t *pos, uint64_t v)
+{
+    if (*pos + 1 >= out_len) {
+        return -1;
+    }
+    out[(*pos)++] = '"';
+    if (emit_u64(out, out_len, pos, v) != 0) {
+        return -1;
+    }
+    if (*pos + 1 >= out_len) {
+        return -1;
+    }
+    out[(*pos)++] = '"';
+    return 0;
+}
+
 static int emit_u64(char *out, size_t out_len, size_t *pos, uint64_t v)
 {
     char buf[24];
@@ -100,7 +124,7 @@ int tollgate_core_advertisement_price_tag(
     if (emit_raw(out, out_len, &pos, "[\"price_per_step\",\"cashu\",") != 0) {
         return -1;
     }
-    if (emit_u64(out, out_len, &pos, price_per_step) != 0) {
+    if (emit_u64_as_string(out, out_len, &pos, price_per_step) != 0) {
         return -1;
     }
     if (emit_raw(out, out_len, &pos, ",") != 0) {
@@ -118,7 +142,7 @@ int tollgate_core_advertisement_price_tag(
     if (emit_raw(out, out_len, &pos, ",") != 0) {
         return -1;
     }
-    if (emit_u64(out, out_len, &pos, min_steps) != 0) {
+    if (emit_u64_as_string(out, out_len, &pos, min_steps) != 0) {
         return -1;
     }
     if (emit_raw(out, out_len, &pos, "]") != 0) {
