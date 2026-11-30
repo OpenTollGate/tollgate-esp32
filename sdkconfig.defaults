@@ -55,3 +55,8 @@ CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768
+
+# nucula_src/main/http.c sets esp_http_client_config_t.save_client_session for
+# TLS session-ticket reuse (fast reconnect), and that field only exists when this
+# Kconfig option is on. Without it http.c does not compile at all.
+CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y

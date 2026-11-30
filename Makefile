@@ -215,13 +215,13 @@ setup:
 merge-bin: build
 	@test -f build/bootloader/bootloader.bin || { \
 		echo "missing build/bootloader/bootloader.bin - run 'make build' first"; exit 1; }
-	@test -f build/tollgate_esp32.bin || { \
-		echo "missing build/tollgate_esp32.bin - run 'make build' first"; exit 1; }
+	@test -f build/esp32-tollgate.bin || { \
+		echo "missing build/esp32-tollgate.bin - run 'make build' first"; exit 1; }
 	python3 -m esptool --chip esp32s3 merge_bin -o build/tollgate-esp32-full.bin \
 		--flash_mode dio --flash_size 16MB --flash_freq 80m \
 		0x0 build/bootloader/bootloader.bin \
 		0x8000 build/partition_table/partition-table.bin \
-		0x10000 build/tollgate_esp32.bin
+		0x10000 build/esp32-tollgate.bin
 	@echo "=== Wrote build/tollgate-esp32-full.bin ==="
 	@ls -l build/tollgate-esp32-full.bin
 
