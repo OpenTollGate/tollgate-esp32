@@ -207,6 +207,24 @@ setup:
 # Build & Flash
 # ──────────────────────────────────────────────
 
+# A single image an installer can write at 0x0, instead of four separate
+# esptool invocations. The installer cannot run idf.py, so it needs the merged
+# form. Offsets come from partitions.csv and must match it: bootloader at 0x0,
+# the partition table at 0x8000 (idf.py's default for this config), the app at
+# 0x10000. If partitions.csv changes, these three numbers are what to re-check.
+merge-bin: build
+	@test -f build/bootloader/bootloader.bin || { \
+		echo "missing build/bootloader/bootloader.bin - run 'make build' first"; exit 1; }
+	@test -f build/tollgate_esp32.bin || { \
+		echo "missing build/tollgate_esp32.bin - run 'make build' first"; exit 1; }
+	python3 -m esptool --chip esp32s3 merge_bin -o build/tollgate-esp32-full.bin \
+		--flash_mode dio --flash_size 16MB --flash_freq 80m \
+		0x0 build/bootloader/bootloader.bin \
+		0x8000 build/partition_table/partition-table.bin \
+		0x10000 build/tollgate_esp32.bin
+	@echo "=== Wrote build/tollgate-esp32-full.bin ==="
+	@ls -l build/tollgate-esp32-full.bin
+
 flash: build
 	@echo "=== Flashing to $(PORT) ==="
 	@echo "$(RED)Error: use 'make flash-a' or 'make flash-b' (per-board lock required)$(RESET)"
