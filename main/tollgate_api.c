@@ -4,6 +4,7 @@
 #include "tollgate_core_firewall.h"
 #include "tollgate_core_mining.h"
 #include "tollgate_core.h"
+#include "tollgate_core_advertisement.h"
 #include "config.h"
 #include "identity.h"
 #include "captive_portal.h"
@@ -124,37 +125,42 @@ static esp_err_t api_get_discovery(httpd_req_t *req)
     cJSON_AddItemToArray(step_tag, cJSON_CreateString(step_str));
     cJSON_AddItemToArray(tags, step_tag);
 
-    char price_str[32];
-    snprintf(price_str, sizeof(price_str), "%d", cfg->price_per_step);
-
     const char *wallet_unit = nucula_wallet_unit();
 
     int mint_count = 0;
     const mint_status_t *mints = mint_health_get_all(&mint_count);
-    bool any_reachable = false;
 
-    for (int i = 0; i < mint_count; i++) {
-        if (!mints[i].reachable) continue;
-        any_reachable = true;
-        cJSON *price_tag = cJSON_CreateArray();
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString("price_per_step"));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString("cashu"));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString(price_str));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString(wallet_unit));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString(mints[i].url));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString("1"));
-        cJSON_AddItemToArray(tags, price_tag);
+    /* Collect the reachable mint URLs, then let the core build one price tag
+     * per mint. The tag layout lives in tollgate_core_advertisement.c because
+     * it is the only artifact a client and this router must agree on, and code
+     * that builds it inline here could not be pinned by a host test: the ESP32
+     * side of every interop test had to be a transcription of what this
+     * function was believed to emit. */
+    const char *reachable[MINT_HEALTH_MAX];
+    size_t reachable_count = 0;
+    for (int i = 0; i < mint_count && reachable_count < MINT_HEALTH_MAX; i++) {
+        if (mints[i].reachable) {
+            reachable[reachable_count++] = mints[i].url;
+        }
     }
 
-    if (!any_reachable) {
-        cJSON *price_tag = cJSON_CreateArray();
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString("price_per_step"));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString("cashu"));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString(price_str));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString(wallet_unit));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString(cfg->mint_url));
-        cJSON_AddItemToArray(price_tag, cJSON_CreateString("1"));
-        cJSON_AddItemToArray(tags, price_tag);
+    char tag_buf[512];
+    if (reachable_count == 0) {
+        /* No reachable mint: still advertise the configured one, or a client
+         * cannot even learn what the gate costs. */
+        if (tollgate_core_advertisement_price_tag(tag_buf, sizeof(tag_buf),
+                cfg->price_per_step, wallet_unit, cfg->mint_url, 1) > 0) {
+            cJSON *price_tag = cJSON_Parse(tag_buf);
+            if (price_tag) cJSON_AddItemToArray(tags, price_tag);
+        }
+    } else {
+        for (size_t i = 0; i < reachable_count; i++) {
+            if (tollgate_core_advertisement_price_tag(tag_buf, sizeof(tag_buf),
+                    cfg->price_per_step, wallet_unit, reachable[i], 1) > 0) {
+                cJSON *price_tag = cJSON_Parse(tag_buf);
+                if (price_tag) cJSON_AddItemToArray(tags, price_tag);
+            }
+        }
     }
 
     cJSON *tips_tag = cJSON_CreateArray();
