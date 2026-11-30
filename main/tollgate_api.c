@@ -15,6 +15,7 @@
 
 #include "stratum_proxy.h"
 #include "stratum_client.h"
+#include "ehash_gateway.h"
 #include "tls_worker.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -570,6 +571,62 @@ static esp_err_t api_get_mining_job(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* The ehash TEMPLATE an ESP32 miner can relay. This is the call site the relay
+ * component never had: without it the wire format is a library on a shelf. The
+ * bytes are the same 76-byte header /mining/job reports as JSON, packed for a
+ * LoRa hop instead of a LAN one. */
+static esp_err_t api_get_mining_template(httpd_req_t *req)
+{
+    const stratum_job_t *job = stratum_proxy_get_current_job();
+    if (!job || !job->valid) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"no job\"}", 15);
+        return ESP_OK;
+    }
+
+    ehash_gateway_job_t gw;
+    gw.job_id = job->job_id;
+    gw.ntime = job->ntime;
+    gw.nbits = job->nbits;
+    gw.version = job->version;
+    memcpy(gw.prevhash, job->prevhash, sizeof(gw.prevhash));
+    memcpy(gw.merkle_root, job->merkle_root, sizeof(gw.merkle_root));
+
+    /* Identifies this node as the originator. Derived from the job id so a relay
+     * peer can tell two gateways apart without a separate identity exchange. */
+    const uint32_t gateway_id = job->job_id;
+
+    uint8_t packet[EHASH_HEADER_SIZE + EHASH_GATEWAY_HEADER_LEN + EHASH_CRC_SIZE];
+    size_t packet_len = 0;
+    int rc = ehash_gateway_encode_template(&gw, gateway_id, packet,
+                                           sizeof(packet), &packet_len);
+    if (rc != 0) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"template encode failed\"}", 31);
+        return ESP_OK;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "job_id", job->job_id);
+    cJSON_AddNumberToObject(root, "packet_len", (double)packet_len);
+
+    /* Hex, because this is a byte string a relay peer must not re-encode. */
+    char hex[2 * sizeof(packet) + 1];
+    for (size_t i = 0; i < packet_len; i++) {
+        snprintf(hex + i * 2, 3, "%02x", packet[i]);
+    }
+    cJSON_AddStringToObject(root, "packet", hex);
+
+    char *json = cJSON_PrintUnformatted(root);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, json, strlen(json));
+    cJSON_free(json);
+    cJSON_Delete(root);
+    return ESP_OK;
+}
+
 static esp_err_t api_post_mining_share(httpd_req_t *req)
 {
     uint32_t client_ip = 0;
@@ -780,6 +837,7 @@ static const httpd_uri_t uri_wallet_swap = { .uri = "/wallet/swap", .method = HT
 static const httpd_uri_t uri_wallet_send = { .uri = "/wallet/send", .method = HTTP_POST, .handler = api_post_wallet_send };
 static const httpd_uri_t uri_mining_job = { .uri = "/mining/job", .method = HTTP_GET, .handler = api_get_mining_job };
 static const httpd_uri_t uri_mining_share = { .uri = "/mining/share", .method = HTTP_POST, .handler = api_post_mining_share };
+static const httpd_uri_t uri_mining_template = { .uri = "/mining/template", .method = HTTP_GET, .handler = api_get_mining_template };
 static const httpd_uri_t uri_mining_stats = { .uri = "/mining/stats", .method = HTTP_GET, .handler = api_get_mining_stats };
 
 static esp_err_t api_get_mining_pubkey(httpd_req_t *req)
@@ -881,6 +939,7 @@ esp_err_t tollgate_api_start(void)
     const tollgate_config_t *cfg = tollgate_config_get();
     if (cfg->mining_enabled) {
         httpd_register_uri_handler(s_api_server, &uri_mining_job);
+        httpd_register_uri_handler(s_api_server, &uri_mining_template);
         httpd_register_uri_handler(s_api_server, &uri_mining_share);
         httpd_register_uri_handler(s_api_server, &uri_mining_stats);
     }

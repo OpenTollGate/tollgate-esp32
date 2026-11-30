@@ -55,3 +55,5 @@ HANDOVER.md
 tests/unit/test_ehash_relay
 tests/unit/test_stratum_bridge
 tests/unit/test_relay_simulation
+test_ehash_gateway
+test_ehash_gateway_module
