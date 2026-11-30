@@ -16,6 +16,7 @@
 #include "stratum_proxy.h"
 #include "stratum_client.h"
 #include "ehash_gateway.h"
+#include "ehash_relay.h"
 #include "tls_worker.h"
 #include "esp_log.h"
 #include "esp_system.h"

@@ -16,6 +16,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The constants below (EHASH_HEADER_SIZE, EHASH_CRC_SIZE, EHASH_ERR_*) come from
+ * the relay component. Including it here means a caller cannot use this module
+ * without the wire definitions it is built on - which is exactly the bug that
+ * compiling tollgate_api.c against the real toolchain caught, after the unit
+ * tests had passed because they included it explicitly. */
+#include "ehash_relay.h"
+
 /** A block header without its nonce: 4+32+32+4+4 = 76 bytes. */
 #define EHASH_GATEWAY_HEADER_LEN 76
 
