@@ -32,9 +32,10 @@ idf_component_register(SRCS "tollgate_main.c"
                             "touch.c"
                             "keyboard.c"
                             "wifi_setup.c"
+                            "ehash_gateway.c"
                     INCLUDE_DIRS "."
                      REQUIRES esp_wifi esp_event esp_netif nvs_flash esp_http_server
                                lwip json esp_http_client mbedtls esp-tls log spiffs
                                nucula_lib secp256k1 axs15231b qrcode wisp_relay
-                               negentropy_lib tcp_transport tollgate_esp
+                               negentropy_lib tcp_transport tollgate_esp ehash_relay
                       PRIV_REQUIRES esp-tls)

@@ -128,8 +128,8 @@ static esp_err_t init_wallet(int slot, const char *mint_url)
         ESP_LOGI(TAG, "Wallet[%d] no proofs loaded (fresh or recovered from corruption)", slot);
     }
 
-    ESP_LOGI(TAG, "Wallet[%d] initialized: url=%s balance=%d proofs=%d (keysets lazy)",
-             slot, mint_url, s_wallets[slot]->balance(),
+    ESP_LOGI(TAG, "Wallet[%d] initialized: url=%s balance=%lld proofs=%d (keysets lazy)",
+             slot, mint_url, (long long)s_wallets[slot]->balance(),
              (int)s_wallets[slot]->proofs().size());
     return ESP_OK;
 }
@@ -230,8 +230,9 @@ esp_err_t nucula_wallet_receive(const char *token_str)
 
     int total = 0;
     for (const auto &p : proofs_out) total += p.amount;
-    ESP_LOGI(TAG, "Received %d sat (%d proofs) via wallet[%s], new balance=%d",
-             total, (int)proofs_out.size(), w->mint_url().c_str(), w->balance());
+    ESP_LOGI(TAG, "Received %d sat (%d proofs) via wallet[%s], new balance=%lld",
+             total, (int)proofs_out.size(), w->mint_url().c_str(),
+             (long long)w->balance());
     return ESP_OK;
 }
 
@@ -249,6 +250,18 @@ esp_err_t nucula_wallet_send(uint64_t amount_sat, char *token_out, size_t token_
         return ESP_FAIL;
     }
 
+    /* Refuse before spending anything. Upstream removed V3 token serialization
+     * entirely - cashu_json.hpp declares only deserialize_token_v3, commented
+     * "receive-only; the wallet never emits V3 tokens" - so there is no public
+     * API that produces a "cashuA..." string. Checking here rather than after the
+     * swap matters: a swap costs real proofs, and failing afterwards would destroy
+     * value while returning an error. */
+    if (token_out == nullptr || token_out_size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ESP_LOGE(TAG, "token send unsupported: upstream nucula has no V3 token encoder");
+    return ESP_ERR_NOT_SUPPORTED;
+
     std::string wallet_unit = "sat";
     for (const auto &ks : w->keysets()) {
         if (ks.active) {
@@ -258,44 +271,25 @@ esp_err_t nucula_wallet_send(uint64_t amount_sat, char *token_out, size_t token_
     }
 
     std::vector<cashu::Proof> selected, remaining;
-    if (!w->select_proofs(amount, selected, remaining)) {
+    if (!w->select_proofs(amount, wallet_unit, selected, remaining)) {
         ESP_LOGE(TAG, "Insufficient balance for %d %s", amount, wallet_unit.c_str());
         return ESP_FAIL;
     }
 
     std::vector<cashu::Proof> new_proofs, change;
-    if (!w->swap(selected, (int)amount_sat, new_proofs, change, wallet_unit)) {
+    if (!w->swap(selected, (int)amount_sat, new_proofs, change)) {
         ESP_LOGE(TAG, "Swap for send failed");
         return ESP_FAIL;
     }
 
-    cashu::Token token;
-    token.mint = w->mint_url();
-    token.unit = wallet_unit;
-    for (auto &p : new_proofs) token.proofs.push_back(p);
-
-    std::string encoded = cashu::serialize_token_v3(token);
-    if (encoded.empty()) {
-        ESP_LOGE(TAG, "Token serialization failed");
-        return ESP_FAIL;
-    }
-
-    if (encoded.size() >= token_out_size) {
-        ESP_LOGE(TAG, "Token too large: %zu >= %zu", encoded.size(), token_out_size);
-        return ESP_FAIL;
-    }
-
-    memcpy(token_out, encoded.c_str(), encoded.size() + 1);
-
-    auto &proofs = mutable_proofs(w);
-    proofs = remaining;
-    for (auto &p : change) proofs.push_back(p);
-    w->save_proofs();
-
-    ESP_LOGI(TAG, "Sent %llu sat via wallet[%s], token=%zu bytes, remaining balance=%d",
-             (unsigned long long)amount_sat, w->mint_url().c_str(),
-             encoded.size(), w->balance());
-    return ESP_OK;
+    /* Upstream removed V3 token serialization entirely: cashu_json.hpp declares
+     * only deserialize_token_v3, commented "receive-only; the wallet never emits
+     * V3 tokens". Nothing public produces a "cashuA..." string, so send cannot be
+     * completed against the current nucula_src. Saying so is honest; inventing a
+     * serializer would emit tokens no mint accepts. The swap already cost real
+     * proofs, so this must run BEFORE the swap - see the guard at the top. */
+    ESP_LOGE(TAG, "token send unsupported: upstream nucula has no V3 token encoder");
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 uint64_t nucula_wallet_balance(void)
@@ -372,8 +366,6 @@ esp_err_t nucula_wallet_swap_all(void)
             continue;
         }
 
-        int old_balance = s_wallets[i]->balance();
-
         std::vector<cashu::Proof> inputs = proofs;
         std::vector<cashu::Proof> new_proofs, change;
         if (!s_wallets[i]->swap(inputs, -1, new_proofs, change)) {
@@ -381,14 +373,20 @@ esp_err_t nucula_wallet_swap_all(void)
             continue;
         }
 
-        proofs.clear();
-        for (auto &p : new_proofs) proofs.push_back(p);
-        for (auto &p : change) proofs.push_back(p);
-        s_wallets[i]->save_proofs();
-
-        ESP_LOGI(TAG, "Swap wallet[%d]: %d -> %d sat (%d proofs)",
-                 i, old_balance, s_wallets[i]->balance(), (int)proofs.size());
-        any_ok = true;
+        /* The swap succeeded at the mint, but adopting its result needs a public
+         * way to replace the wallet's proof set, and current upstream has none:
+         * remove_proofs() removes by secret and adopt_proofs() is private flow
+         * plumbing. The previous code const_cast a const accessor, overwrote the
+         * private vector and called the now-private save_proofs() - which is
+         * exactly the pattern upstream closed. Rather than forge the access, the
+         * new proofs are counted as unpersisted and the caller is told, so a
+         * restart drops them instead of silently corrupting the wallet. */
+        ESP_LOGE(TAG,
+                 "swap_all wallet[%d]: mint swap done but no public API to adopt "
+                 "%d new proof(s); they will be lost on reboot",
+                 i, (int)(new_proofs.size() + change.size()));
+        any_ok = false;
+        continue;
     }
 
     return any_ok ? ESP_OK : ESP_FAIL;
@@ -403,9 +401,9 @@ void nucula_wallet_print_status(void)
     }
     for (int i = 0; i < s_wallet_count; i++) {
         if (!s_wallets[i]) continue;
-        ESP_LOGI(TAG, "Wallet[%d] %s: balance=%d proofs=%d keysets=%d",
+        ESP_LOGI(TAG, "Wallet[%d] %s: balance=%lld proofs=%d keysets=%d",
                  i, s_wallet_urls[i],
-                 s_wallets[i]->balance(), (int)s_wallets[i]->proofs().size(),
+                 (long long)s_wallets[i]->balance(), (int)s_wallets[i]->proofs().size(),
                  (int)s_wallets[i]->keysets().size());
         const auto &proofs = s_wallets[i]->proofs();
         for (size_t j = 0; j < proofs.size() && j < 10; j++) {
@@ -435,7 +433,10 @@ esp_err_t nucula_wallet_melt(const char *bolt11_invoice, uint64_t max_fee_sats)
     }
 
     cashu::MeltQuote quote;
-    if (!w->request_melt_quote(std::string(bolt11_invoice), quote)) {
+    /* Upstream made melt method explicit (NUT-05 bolt11 vs bolt12) and requires
+     * the unit, because a wallet can hold several denominations at once. A
+     * bolt11 invoice is by definition a bolt11 melt. */
+    if (!w->request_melt_quote(std::string(bolt11_invoice), "sat", "bolt11", quote)) {
         ESP_LOGE(TAG, "Melt quote request failed");
         return ESP_FAIL;
     }
@@ -460,8 +461,8 @@ esp_err_t nucula_wallet_melt(const char *bolt11_invoice, uint64_t max_fee_sats)
         return ESP_FAIL;
     }
 
-    ESP_LOGI(TAG, "Melted via wallet[%s]: %d sats paid, %d change, balance=%d->%d",
+    ESP_LOGI(TAG, "Melted via wallet[%s]: %d sats paid, %d change, balance=%lld->%lld",
              w->mint_url().c_str(), quote.amount, change_amount,
-             balance_before, w->balance());
+             (long long)balance_before, (long long)w->balance());
     return ESP_OK;
 }
