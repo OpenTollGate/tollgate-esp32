@@ -97,3 +97,60 @@ int ehash_gateway_accept_nonce(const uint8_t *packet, size_t packet_len,
     return ehash_gateway_decode_nonce(pkt.payload, pkt.payload_len, out_job_id,
                                       out_nonce);
 }
+
+int ehash_gateway_encode_payment(const char *token, uint32_t gateway_id,
+                                 uint8_t *out_buf, size_t out_size,
+                                 size_t *out_len) {
+    if (token == NULL || out_buf == NULL || out_len == NULL) {
+        return EHASH_ERR_INVALID_ARG;
+    }
+    const size_t token_len = strlen(token);
+    /* An empty PAYMENT would be a packet a peer cannot distinguish from a
+     * malformed one, and there is no such thing as paying zero tokens. */
+    if (token_len == 0) {
+        return EHASH_ERR_INVALID_PACKET;
+    }
+    /* Checked before packing: pack() would only see a buffer one byte short of
+     * header+payload+crc, which is indistinguishable from an unrelated sizing
+     * mistake. The caller needs to know the payload itself was too big. */
+    if (token_len > EHASH_MAX_PAYLOAD) {
+        return EHASH_ERR_PAYLOAD_TOO_LARGE;
+    }
+
+    int packed = ehash_packet_pack(EHASH_MSG_PAYMENT, /*hop=*/0,
+                                   EHASH_DEFAULT_MAX_HOPS, gateway_id,
+                                   (const uint8_t *)token, (uint16_t)token_len,
+                                   out_buf, out_size);
+    if (packed < 0) {
+        return packed;
+    }
+    *out_len = (size_t)packed;
+    return 0;
+}
+
+int ehash_gateway_decode_payment(const uint8_t *packet, size_t packet_len,
+                                 char *out_token, size_t out_size,
+                                 size_t *out_len) {
+    if (packet == NULL || out_token == NULL || out_len == NULL || out_size == 0) {
+        return EHASH_ERR_INVALID_ARG;
+    }
+
+    ehash_packet_t pkt;
+    int rc = ehash_packet_unpack(packet, packet_len, &pkt);
+    if (rc != EHASH_OK) {
+        return rc;
+    }
+    if (pkt.msg_type != EHASH_MSG_PAYMENT) {
+        /* A TEMPLATE read as a token would hand back a string that is not money. */
+        return EHASH_ERR_INVALID_PACKET;
+    }
+    /* +1 for the terminator: a caller that sized the buffer to the payload alone
+     * would otherwise get a silently unterminated string. */
+    if ((size_t)pkt.payload_len + 1 > out_size) {
+        return EHASH_ERR_BUFFER_TOO_SMALL;
+    }
+    memcpy(out_token, pkt.payload, pkt.payload_len);
+    out_token[pkt.payload_len] = '\0';
+    *out_len = pkt.payload_len;
+    return 0;
+}

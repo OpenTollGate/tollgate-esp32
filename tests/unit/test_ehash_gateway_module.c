@@ -8,6 +8,7 @@
  */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ehash_gateway.h"
@@ -200,6 +201,114 @@ static int test_corrupt_share_refused(void) {
     return 0;
 }
 
+
+/* PAYMENT carries a Cashu token. The relay header calls one "~50-80 B"; a real v3
+ * token is far larger - the firmware's own buffers are 2048 and 4096 bytes - so the
+ * test uses a realistically sized token rather than the comment's guess. */
+static int test_payment_round_trip_large_token(void) {
+    /* 3800 chars: inside the firmware's 4096 buffer, far outside the header's
+     * "~50-80 B" estimate. Allocating on the heap keeps this off the test stack. */
+    const size_t n = 3800;
+    char *token = malloc(n + 1);
+    if (!token) return 1;
+    token[0] = 'c'; token[1] = 'a'; token[2] = 's'; token[3] = 'h'; token[4] = 'u';
+    token[5] = 'A';
+    for (size_t i = 6; i < n; i++) token[i] = (char)('A' + (i % 26));
+    token[n] = '\0';
+
+    uint8_t packet[EHASH_HEADER_SIZE + 4096 + EHASH_CRC_SIZE];
+    size_t len = 0;
+    int rc = ehash_gateway_encode_payment(token, 0xAABBCCDD, packet, sizeof(packet), &len);
+    ASSERT(rc == 0, "a 3800-byte token packs");
+    ASSERT(len == EHASH_HEADER_SIZE + n + EHASH_CRC_SIZE,
+           "packed size is header + token + crc");
+
+    char back[4096];
+    size_t back_len = 0;
+    ASSERT(ehash_gateway_decode_payment(packet, len, back, sizeof(back), &back_len) == 0,
+           "and unpacks");
+    ASSERT(back_len == n, "the token length survives");
+    ASSERT(strcmp(back, token) == 0, "and every byte survives, so the token is payable");
+    free(token);
+    return 0;
+}
+
+/* An empty token is not a payment: a peer cannot tell it from a malformed packet. */
+static int test_payment_rejects_empty_token(void) {
+    uint8_t packet[64];
+    size_t len = 0;
+    ASSERT(ehash_gateway_encode_payment("", 1, packet, sizeof(packet), &len) < 0,
+           "an empty token is refused");
+    ASSERT(ehash_gateway_encode_payment(NULL, 1, packet, sizeof(packet), &len) < 0,
+           "a NULL token is refused");
+    return 0;
+}
+
+/* A token bigger than the relay's payload ceiling is refused as too large, not as a
+ * generic short buffer - the caller needs to know which limit it hit. */
+static int test_payment_rejects_oversized_token(void) {
+    const size_t n = EHASH_MAX_PAYLOAD + 1;
+    char *token = malloc(n + 1);
+    if (!token) return 1;
+    memset(token, 'a', n);
+    token[n] = '\0';
+    uint8_t *packet = malloc(EHASH_HEADER_SIZE + n + EHASH_CRC_SIZE);
+    if (!packet) { free(token); return 1; }
+    size_t len = 0;
+    int rc = ehash_gateway_encode_payment(token, 1, packet,
+                                          EHASH_HEADER_SIZE + n + EHASH_CRC_SIZE, &len);
+    ASSERT(rc == EHASH_ERR_PAYLOAD_TOO_LARGE,
+           "a token past EHASH_MAX_PAYLOAD is PAYLOAD_TOO_LARGE");
+    free(packet);
+    free(token);
+    return 0;
+}
+
+/* A buffer too small for token+NUL is refused rather than leaving the caller with an
+ * unterminated string that strlen would run past. */
+static int test_payment_decode_needs_terminator_room(void) {
+    const char *token = "cashuAtest";
+    uint8_t packet[128];
+    size_t len = 0;
+    ASSERT(ehash_gateway_encode_payment(token, 1, packet, sizeof(packet), &len) == 0,
+           "pack");
+    char exact[10];   /* strlen("cashuAtest") == 10, no room for the NUL */
+    size_t back_len = 0;
+    ASSERT(ehash_gateway_decode_payment(packet, len, exact, sizeof(exact), &back_len)
+               == EHASH_ERR_BUFFER_TOO_SMALL,
+           "a buffer with no room for the terminator is refused");
+    return 0;
+}
+
+/* Only a PAYMENT is a token. Reading a TEMPLATE as one would hand back a string that
+ * is not money. */
+static int test_payment_refuses_non_payment_packet(void) {
+    ehash_gateway_job_t j = sample_job();
+    uint8_t buf[256];
+    size_t len = 0;
+    ASSERT(ehash_gateway_encode_template(&j, 1, buf, sizeof(buf), &len) == 0, "encode template");
+    char tok[512];
+    size_t back_len = 0;
+    ASSERT(ehash_gateway_decode_payment(buf, len, tok, sizeof(tok), &back_len) < 0,
+           "a TEMPLATE is refused as a token");
+    return 0;
+}
+
+/* A corrupted PAYMENT must be refused at the CRC before its "token" is read. */
+static int test_payment_refuses_corrupt_packet(void) {
+    const char *token = "cashuAgenuine";
+    uint8_t packet[128];
+    size_t len = 0;
+    ASSERT(ehash_gateway_encode_payment(token, 1, packet, sizeof(packet), &len) == 0, "pack");
+    packet[EHASH_HEADER_SIZE + 2] ^= 0xFF;
+    char tok[128];
+    size_t back_len = 0;
+    ASSERT(ehash_gateway_decode_payment(packet, len, tok, sizeof(tok), &back_len)
+               == EHASH_ERR_CRC_MISMATCH,
+           "a corrupted PAYMENT is refused at the CRC");
+    return 0;
+}
+
 int main(void) {
     int failures = 0;
     printf("--- main/ehash_gateway.c ---\n");
@@ -212,6 +321,12 @@ int main(void) {
     failures += test_accept_nonce_end_to_end();
     failures += test_template_is_not_a_share();
     failures += test_corrupt_share_refused();
+    failures += test_payment_round_trip_large_token();
+    failures += test_payment_rejects_empty_token();
+    failures += test_payment_rejects_oversized_token();
+    failures += test_payment_decode_needs_terminator_room();
+    failures += test_payment_refuses_non_payment_packet();
+    failures += test_payment_refuses_corrupt_packet();
     printf("\n--- Results: %s (%d failing group(s)) ---\n",
            failures == 0 ? "all passed" : "FAILURES", failures);
     return failures == 0 ? 0 : 1;

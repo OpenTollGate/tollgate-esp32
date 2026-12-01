@@ -99,4 +99,49 @@ int ehash_gateway_decode_nonce(const uint8_t *payload, size_t payload_len,
 int ehash_gateway_accept_nonce(const uint8_t *packet, size_t packet_len,
                                uint32_t *out_job_id, uint8_t out_nonce[4]);
 
+/**
+ * @brief Pack a Cashu token into a PAYMENT packet.
+ *
+ * EHASH_MSG_PAYMENT is defined in the relay header but nothing ever built one, so
+ * the third message type was documented and unimplemented. This is the encoder.
+ *
+ * The header's comment calls a token "~50-80 B". That is wrong for a real one: the
+ * firmware's own buffers are 2048 (mcp_handler.c) and 4096 (tollgate_api.c) bytes,
+ * because a v3 token carries a proof per denomination and base64s the lot. The relay
+ * caps payloads at EHASH_MAX_PAYLOAD (65535), so the real limit is the caller's
+ * buffer, not the packet format - which is why this reports the exact size needed
+ * on a short buffer instead of truncating one.
+ *
+ * @param token         NUL-terminated token string (not including the NUL).
+ * @param gateway_id    Originator id stamped on the packet.
+ * @param out_buf       Destination.
+ * @param out_size      Capacity of @p out_buf.
+ * @param out_len       Receives the packed length on success.
+ *
+ * @return 0 on success, EHASH_ERR_INVALID_ARG on NULL, EHASH_ERR_INVALID_PACKET on
+ *         an empty token, or the relay's buffer error if @p out_buf is too small.
+ */
+int ehash_gateway_encode_payment(const char *token, uint32_t gateway_id,
+                                 uint8_t *out_buf, size_t out_size,
+                                 size_t *out_len);
+
+/**
+ * @brief Read the token out of a PAYMENT packet.
+ *
+ * A PAYMENT is the only message type that carries a token, so a packet of any
+ * other type is refused rather than reinterpreted: a TEMPLATE read as a token
+ * would hand a caller a string that is not money.
+ *
+ * @param packet      Wire bytes.
+ * @param packet_len  Number of bytes available.
+ * @param out_token   Destination, NUL-terminated on success.
+ * @param out_size    Capacity of @p out_token, including the NUL.
+ * @param out_len     Receives the token length (excluding the NUL) on success.
+ *
+ * @return 0 on success, or a negative code (CRC mismatch, wrong type, short buffer).
+ */
+int ehash_gateway_decode_payment(const uint8_t *packet, size_t packet_len,
+                                 char *out_token, size_t out_size,
+                                 size_t *out_len);
+
 #endif /* EHASH_GATEWAY_H */
