@@ -66,6 +66,11 @@ tests pass `difficulty_bits=8` so they run in milliseconds.
   id just gets a different bucket; the per-client cap is per claimed id, so the
   *global* cap is the real bound. Authenticating identity is out of scope.
 - **No mainnet spend, and nothing to spend.** This design never pays a fee.
+- **Cross-compiled, not run on device.** `c/subs_pow.c` compiles clean for
+  `xtensa-esp32-elf-gcc 14.2.0` (`-Wall -Wextra -Werror -Os`), but only against
+  a stub of the mbedtls header: ESP-IDF is not installed on this host, so there
+  was no real `md.h` to include and no board to flash. The host tests exercise
+  the logic; the target check covers compilation only.
 - **Clock is injected, not trusted.** Expiry and windowing use caller-supplied
   time; on a device with a bad clock, treat caps as advisory.
 - **Not reusing `sw_miner.c`.** That loop hashes a Bitcoin header against a
